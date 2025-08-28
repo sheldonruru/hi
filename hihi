@@ -1,0 +1,182 @@
+import re, pandas as pd
+
+file_orders = "15結單FOR GPT.xlsx"          # 放同資料夾
+file_prices = "配套與單項金額對照表.xlsx"
+
+df_orders = pd.read_excel(file_orders, sheet_name=0, header=0)
+df_orders.rename(columns=lambda c: c.strip() if isinstance(c, str) else c, inplace=True)
+
+# 你檔案中使用的欄位對價目表名稱對應
+price_key_map = {
+    "配套M": "A+M",
+    "單M": "M系列（手札）",
+    "配套S": "A+S",
+    "單S": "S系列（日誌）",
+    "單P": "P系列（桌曆）",
+    "單G": "G系列（掛曆）",
+    "配套W": "A+W",
+    "單W": "W系列（週曆）",
+}
+
+item_cols = [c for c in price_key_map if c in df_orders.columns]
+cal_pattern = re.compile(r'^\s*\[[A-Z]\d{2}')
+calendar_cols = [c for c in df_orders.columns if isinstance(c, str) and cal_pattern.match(c)]
+
+def safe_int(x):
+    try:
+        if pd.isna(x): return 0
+    except: pass
+    try:
+        return int(float(str(x).strip()))
+    except:
+        return 0
+
+print("=== 偵測到的『配套/單項』欄位 ===")
+print(item_cols, "\n")
+
+print("=== 偵測到的『月曆型號』欄位（前10個） ===")
+print(calendar_cols[:10], "\n")
+
+# 抽樣前3位檢查
+for i in range(min(3, len(df_orders))):
+    r = df_orders.iloc[i]
+    name = str(r.get("姓名", "")).strip()
+    if not name or name.lower()=="nan": 
+        continue
+    items = {c: safe_int(r[c]) for c in item_cols if safe_int(r[c])>0}
+    cals  = {c: safe_int(r[c]) for c in calendar_cols if safe_int(r[c])>0}
+    print(f"--- {name} ---")
+    print("配套/單項(非0)：", items)
+    print("月曆型號(非0)：", list(cals.items())[:5], ("…共%d項" % len(cals) if len(cals)>5 else ""))
+    print()
+import re
+import pandas as pd
+from openpyxl import Workbook
+from openpyxl.styles import Font, Alignment, Border, Side
+
+# === 檔案路徑 ===
+file_orders = "15結單FOR GPT.xlsx"
+file_prices = "配套與單項金額對照表.xlsx"
+output_path = "每人結單明細含月曆.xlsx"
+
+# === 讀取資料 ===
+df_orders = pd.read_excel(file_orders, sheet_name=0, header=0)
+df_prices = pd.read_excel(file_prices)
+
+# 正規化欄名（去前後空白）
+df_orders.rename(columns=lambda c: c.strip() if isinstance(c, str) else c, inplace=True)
+
+# === 價格表 ===
+price_map = dict(zip(df_prices["名稱"], df_prices["金額（元）"]))
+
+# ←←← 這裡是『欄位 → 價目表名稱』對應，請依你的價目表名稱維持（已比對過）
+price_key_map = {
+    "配套M": "A+M",
+    "單M": "M系列（手札）",
+    "配套S": "A+S",
+    "單S": "S系列（日誌）",
+    "單P": "P系列（桌曆）",
+    "單G": "G系列（掛曆）",
+    "配套W": "A+W",
+    "單W": "W系列（週曆）",
+}
+
+# === 欄位分類 ===
+name_col = "姓名"
+item_cols = [c for c in price_key_map if c in df_orders.columns]
+cal_pattern = re.compile(r'^\s*\[[A-Z]\d{2}')
+calendar_cols = [c for c in df_orders.columns if isinstance(c, str) and cal_pattern.match(c)]
+
+# === 轉數字 ===
+def safe_int(x):
+    try:
+        if pd.isna(x): return 0
+    except: pass
+    try:
+        return int(float(str(x).strip()))
+    except:
+        return 0
+
+# === Excel 樣式 ===
+wb = Workbook()
+wb.remove(wb.active)
+thin = Side(style="thin")
+border = Border(left=thin, right=thin, top=thin, bottom=thin)
+header_font = Font(bold=True)
+center = Alignment(horizontal="center", vertical="center")
+
+def sanitize_title(s):
+    invalid = '[]:*?/\\'
+    t = ''.join(ch for ch in s if ch not in invalid)
+    return t[:31]
+
+# === 逐人建立工作表 ===
+count_sheets = 0
+for _, row in df_orders.iterrows():
+    name = str(row.get(name_col, "")).strip()
+    if not name or name.lower() == "nan":
+        continue
+
+    # 上半：配套/單項金額統整
+    items, total = [], 0
+    for col in item_cols:
+        qty = safe_int(row[col])
+        if qty <= 0: 
+            continue
+        price_key = price_key_map[col]
+        price = price_map.get(price_key, 0)
+        subtotal = qty * price
+        total += subtotal
+        items.append([col, qty, price, subtotal])
+
+    # 下半：月曆型號明細
+    calendars = []
+    for col in calendar_cols:
+        qty = safe_int(row[col])
+        if qty > 0:
+            label = col.strip().strip("[]")  # "[A01—馬上發財]"→"A01—馬上發財"
+            calendars.append([label, qty])
+
+    # 如果兩邊都完全沒有資料，就跳過建立分頁（避免空白頁）
+    if not items and not calendars:
+        continue
+
+    ws = wb.create_sheet(title=sanitize_title(f"{name}_{total}"))
+
+    # 上半：表頭
+    ws.append(["品項", "數量", "單價", "小計"])
+    for cell in ws[1]:
+        cell.font = header_font; cell.alignment = center; cell.border = border
+
+    # 上半：資料列
+    r = 2
+    for it in items:
+        ws.append(it)
+        for cell in ws[r]:
+            cell.border = border
+            if cell.column in (2, 3, 4): cell.alignment = center
+        r += 1
+
+    # 合計
+    ws.append(["合計", "", "", total])
+    for cell in ws[r]:
+        cell.border = border; cell.alignment = center
+        if cell.column in (1, 4): cell.font = header_font
+    r += 2  # 空一行
+
+    # 下半：月曆明細
+    ws.append(["型號", "數量"])
+    for cell in ws[r]:
+        cell.font = header_font; cell.alignment = center; cell.border = border
+    r += 1
+
+    for cal in calendars:
+        ws.append(cal)
+        for cell in ws[r]:
+            cell.border = border; cell.alignment = center
+        r += 1
+
+    count_sheets += 1
+
+wb.save(output_path)
+print(f"✅ 完成，建立 {count_sheets} 個分頁 → {output_path}")
